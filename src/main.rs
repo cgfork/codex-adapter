@@ -56,6 +56,13 @@ enum Command {
             help = "Accept input only from this numeric Telegram account ID (not a username or chat ID)"
         )]
         allowed_user_id: Option<u64>,
+        #[arg(
+            long,
+            value_name = "LINES",
+            default_value_t = tgbot::DEFAULT_COLLAPSE_LINES,
+            help = "Collapse Telegram messages longer than this many lines (0 disables collapsing)"
+        )]
+        collapse_lines: usize,
     },
 }
 
@@ -131,11 +138,13 @@ async fn run(cli: Cli) -> BridgeResult<u8> {
         Command::Bridge {
             proxy,
             allowed_user_id,
+            collapse_lines,
         } => {
             bridge::run(
                 codex,
                 proxy.as_deref(),
                 allowed_user_id.map(teloxide::types::UserId),
+                collapse_lines,
                 shutdown,
             )
             .await?;
@@ -212,6 +221,26 @@ mod tests {
                 } if parsed == user_id
             ));
         }
+    }
+
+    #[test]
+    fn bridge_collapse_threshold_defaults_to_five_and_accepts_zero() {
+        let cli = Cli::try_parse_from(["codebridge", "bridge"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Bridge {
+                collapse_lines: 5,
+                ..
+            }
+        ));
+        let cli = Cli::try_parse_from(["codebridge", "bridge", "--collapse-lines", "0"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Bridge {
+                collapse_lines: 0,
+                ..
+            }
+        ));
     }
 
     #[test]

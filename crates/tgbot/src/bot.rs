@@ -1,25 +1,29 @@
 use std::{error::Error, fmt, time::Duration};
 
 use codebridge_core::{AgentOutput, Bot as CoreBot, BotEvent, BridgeResult};
+use codexbridge::parse_jsonl;
 use teloxide::{
     Bot, RequestError,
-    payloads::{GetUpdatesSetters, SendMessageSetters},
+    payloads::{GetUpdatesSetters, SendDocumentSetters, SendMessageSetters},
     requests::Requester,
     types::{
-        AllowedUpdate, ChatId, InlineKeyboardButton, InlineKeyboardMarkup, MessageId, ParseMode,
-        UpdateKind, UserId,
+        AllowedUpdate, ChatId, InlineKeyboardButton, InlineKeyboardMarkup, InputFile,
+        MessageEntity, MessageEntityKind, MessageId, ParseMode, UpdateKind, UserId,
     },
     utils::command::BotCommands,
 };
 use tokio::{sync::mpsc::Sender, time::sleep};
 
 use crate::{
-    ApprovalSignal, Command, IncomingMessage, OutgoingMessage, render_jsonl, render_output,
+    ApprovalSignal, Command, DEFAULT_COLLAPSE_LINES, IncomingMessage, OutgoingMessage,
+    render::render_output_with_collapse_lines,
+    text::{MAX_TEXT_LENGTH, RenderedText},
 };
 
 #[derive(Clone)]
 pub struct TelegramBot {
     bot: Bot,
+    collapse_lines: usize,
 }
 
 pub struct TelegramTransportError {
@@ -56,7 +60,25 @@ impl Error for TelegramTransportError {
 
 impl TelegramBot {
     pub fn new(bot: Bot) -> Self {
-        Self { bot }
+        Self {
+            bot,
+            collapse_lines: DEFAULT_COLLAPSE_LINES,
+        }
+    }
+
+    /// Collapse messages longer than this many lines. A value of zero disables collapsing.
+    pub fn with_collapse_lines(mut self, collapse_lines: usize) -> Self {
+        self.collapse_lines = collapse_lines;
+        self
+    }
+
+    fn plain_message(&self, chat_id: ChatId, text: String) -> <Bot as Requester>::SendMessage {
+        let entity = collapse_plain_text(&text, self.collapse_lines);
+        let request = self.bot.send_message(chat_id, text);
+        match entity {
+            Some(entity) => request.entities([entity]),
+            None => request,
+        }
     }
 }
 
@@ -73,22 +95,31 @@ impl CoreBot for TelegramBot {
     }
 
     async fn send(&self, chat_id: &ChatId, output: &[AgentOutput]) -> BridgeResult<()> {
-        send_html(&self.bot, *chat_id, render_output(output))
-            .await
-            .map_err(|error| {
-                TelegramTransportError::new("Telegram output delivery failed", error).into()
-            })
+        send_entries(
+            &self.bot,
+            *chat_id,
+            render_output_with_collapse_lines(output, self.collapse_lines),
+        )
+        .await
+        .map_err(|error| {
+            TelegramTransportError::new("Telegram output delivery failed", error).into()
+        })
     }
 
     async fn send_notice(&self, chat_id: &ChatId, text: &str) -> BridgeResult<()> {
-        for part in split_plain_text(text) {
-            self.bot
-                .send_message(*chat_id, part)
-                .await
-                .map_err(|error| {
-                    TelegramTransportError::new("Telegram notice delivery failed", error)
-                })?;
+        if text.is_empty() {
+            return Ok(());
         }
+        let delivery = if fits_text_message(text) {
+            self.plain_message(*chat_id, text.to_owned()).await
+        } else {
+            self.bot
+                .send_document(*chat_id, text_attachment("notice.txt", text.to_owned()))
+                .await
+        };
+        delivery.map_err(|error| {
+            TelegramTransportError::new("Telegram notice delivery failed", error)
+        })?;
         Ok(())
     }
 
@@ -97,12 +128,18 @@ impl CoreBot for TelegramBot {
             InlineKeyboardButton::callback("Allow", ApprovalSignal::Allow.callback_data()),
             InlineKeyboardButton::callback("Deny", ApprovalSignal::Deny.callback_data()),
         ]]);
-        let description = truncate_text(text, 4096);
-        Ok(self
-            .bot
-            .send_message(*chat_id, description)
-            .reply_markup(keyboard)
-            .await
+        let delivery = if fits_text_message(text) {
+            self.plain_message(*chat_id, text.to_owned())
+                .reply_markup(keyboard)
+                .await
+        } else {
+            self.bot
+                .send_document(*chat_id, text_attachment("approval.txt", text.to_owned()))
+                .caption("Approval request")
+                .reply_markup(keyboard)
+                .await
+        };
+        Ok(delivery
             .map_err(|error| {
                 TelegramTransportError::new("Telegram approval delivery failed", error)
             })?
@@ -215,69 +252,102 @@ pub async fn send(
     bot: &Bot,
     message: &OutgoingMessage,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    send_html(bot, message.chat_id, render_jsonl(&message.stdout)?).await?;
+    let output = parse_jsonl(&message.stdout)?;
+    send_entries(
+        bot,
+        message.chat_id,
+        render_output_with_collapse_lines(&output, DEFAULT_COLLAPSE_LINES),
+    )
+    .await?;
     Ok(())
 }
 
-async fn send_html(bot: &Bot, chat_id: ChatId, parts: Vec<String>) -> Result<(), RequestError> {
-    for html in parts {
-        bot.send_message(chat_id, html)
+async fn send_entries(
+    bot: &Bot,
+    chat_id: ChatId,
+    entries: impl Iterator<Item = RenderedText>,
+) -> Result<(), RequestError> {
+    for RenderedText { html, text } in entries {
+        if !fits_text_message(&text) {
+            let message = bot
+                .send_document(chat_id, text_attachment("output.txt", text))
+                .await?;
+            tracing::debug!(
+                message_id = message.id.0,
+                "Telegram acknowledged output attachment"
+            );
+            continue;
+        }
+        let requested_expandable_quote = html.starts_with("<blockquote expandable>");
+        let message = bot
+            .send_message(chat_id, html)
             .parse_mode(ParseMode::Html)
             .await?;
+        tracing::debug!(
+            message_id = message.id.0,
+            requested_expandable_quote,
+            received_expandable_quote = message.entities().is_some_and(|entities| {
+                entities
+                    .iter()
+                    .any(|entity| entity.kind == MessageEntityKind::ExpandableBlockquote)
+            }),
+            "Telegram acknowledged agent output"
+        );
     }
     Ok(())
 }
 
-fn split_plain_text(text: &str) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut part = String::new();
-    let mut length = 0;
-    for character in text.chars() {
-        let width = character.len_utf16();
-        if length + width > 4096 {
-            parts.push(std::mem::take(&mut part));
-            length = 0;
-        }
-        part.push(character);
-        length += width;
-    }
-    if !part.is_empty() {
-        parts.push(part);
-    }
-    parts
+fn collapse_plain_text(text: &str, collapse_lines: usize) -> Option<MessageEntity> {
+    (collapse_lines != 0 && text.trim_end().lines().nth(collapse_lines).is_some()).then(|| {
+        MessageEntity::new(
+            MessageEntityKind::ExpandableBlockquote,
+            0,
+            text.encode_utf16().count(),
+        )
+    })
 }
 
-fn truncate_text(text: &str, limit: usize) -> String {
-    let mut result = String::new();
-    let mut length = 0;
-    for character in text.chars() {
-        if length + character.len_utf16() > limit {
-            break;
-        }
-        result.push(character);
-        length += character.len_utf16();
-    }
-    result
+fn fits_text_message(text: &str) -> bool {
+    text.trim().encode_utf16().nth(MAX_TEXT_LENGTH).is_none()
+}
+
+fn text_attachment(file_name: &'static str, text: String) -> InputFile {
+    InputFile::memory(text.into_bytes()).file_name(file_name)
 }
 
 #[cfg(test)]
 mod tests {
     use std::{error::Error as _, time::Duration};
 
-    use teloxide::{RequestError, types::Seconds};
+    use teloxide::{
+        RequestError,
+        types::{MessageEntityKind, Seconds},
+    };
 
     use super::{
-        TelegramTransportError, next_offset, polling_retry_delay, split_plain_text, truncate_text,
+        TelegramTransportError, collapse_plain_text, fits_text_message, next_offset,
+        polling_retry_delay,
     };
 
     #[test]
-    fn plain_notices_split_on_telegram_utf16_limit() {
-        let text = "😀".repeat(4097);
-        let parts = split_plain_text(&text);
-        assert_eq!(parts.len(), 3);
-        assert_eq!(parts.concat(), text);
-        assert!(parts.iter().all(|part| part.encode_utf16().count() <= 4096));
-        assert_eq!(truncate_text(&text, 4096).encode_utf16().count(), 4096);
+    fn checks_telegram_text_limit_in_utf16_units() {
+        let text = "😀".repeat(2048);
+        assert!(fits_text_message(&text));
+        assert!(fits_text_message(&format!("{text}\n\n")));
+        assert!(!fits_text_message(&format!("{text}x")));
+    }
+
+    #[test]
+    fn collapses_plain_text_with_a_utf16_entity() {
+        let five_lines = "one\r\ntwo\r\n<&&>\r\nfour\r\n😀";
+        assert!(collapse_plain_text(&format!("{five_lines}\r\n\r\n"), 5).is_none());
+
+        let six_lines = format!("{five_lines}\r\nsix \r\n");
+        let entity = collapse_plain_text(&six_lines, 5).unwrap();
+        assert_eq!(entity.kind, MessageEntityKind::ExpandableBlockquote);
+        assert_eq!(entity.offset, 0);
+        assert_eq!(entity.length, six_lines.encode_utf16().count());
+        assert!(collapse_plain_text(&six_lines, 0).is_none());
     }
 
     #[test]

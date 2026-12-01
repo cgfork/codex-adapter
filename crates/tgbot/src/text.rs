@@ -1,4 +1,11 @@
-const MAX_TEXT_LENGTH: usize = 4096;
+use teloxide::utils::html::expandable_blockquote;
+
+pub const DEFAULT_COLLAPSE_LINES: usize = 5;
+pub(crate) const BLOCKQUOTE_OPEN: &str = "<blockquote>";
+pub(crate) const BLOCKQUOTE_CLOSE: &str = "</blockquote>";
+const PREFORMATTED_OPEN: &str = "<pre>";
+const PREFORMATTED_CLOSE: &str = "</pre>";
+pub(crate) const MAX_TEXT_LENGTH: usize = 4096;
 
 struct HtmlTag {
     opening: String,
@@ -7,11 +14,17 @@ struct HtmlTag {
 
 #[derive(Default)]
 pub(crate) struct HtmlWriter {
-    messages: Vec<String>,
     html: String,
-    length: usize,
-    has_content: bool,
+    text: String,
+    newlines: usize,
+    content_lines: usize,
+    collapse_lines: usize,
     tags: Vec<HtmlTag>,
+}
+
+pub(crate) struct RenderedText {
+    pub(crate) html: String,
+    pub(crate) text: String,
 }
 
 pub(crate) fn escape_html(text: &str) -> String {
@@ -22,11 +35,16 @@ pub(crate) fn escape_html(text: &str) -> String {
 }
 
 impl HtmlWriter {
+    pub(crate) fn new(collapse_lines: usize) -> Self {
+        Self {
+            collapse_lines,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn text(&mut self, text: &str) {
+        self.text.push_str(text);
         for character in text.chars() {
-            if self.length + character.len_utf16() > MAX_TEXT_LENGTH {
-                self.flush();
-            }
             match character {
                 '&' => self.html.push_str("&amp;"),
                 '<' => self.html.push_str("&lt;"),
@@ -34,15 +52,16 @@ impl HtmlWriter {
                 '"' => self.html.push_str("&quot;"),
                 _ => self.html.push(character),
             }
-            self.length += character.len_utf16();
-            self.has_content |= !character.is_whitespace();
+            if character == '\n' {
+                self.newlines += 1;
+            }
+            if !character.is_whitespace() {
+                self.content_lines = self.newlines + 1;
+            }
         }
     }
 
     pub(crate) fn open(&mut self, opening: impl Into<String>, closing: &'static str) {
-        if self.length == MAX_TEXT_LENGTH {
-            self.flush();
-        }
         let opening = opening.into();
         self.html.push_str(&opening);
         self.tags.push(HtmlTag { opening, closing });
@@ -60,7 +79,7 @@ impl HtmlWriter {
             self.html.push_str(tag.closing);
         }
         if block {
-            self.open("<pre>", "</pre>");
+            self.open(PREFORMATTED_OPEN, PREFORMATTED_CLOSE);
         } else {
             self.open("<code>", "</code>");
         }
@@ -71,39 +90,43 @@ impl HtmlWriter {
         }
     }
 
-    fn flush(&mut self) {
-        if self.length == 0 {
-            return;
+    pub(crate) fn finish(mut self) -> Option<RenderedText> {
+        if self.content_lines == 0 {
+            return None;
         }
         for tag in self.tags.iter().rev() {
             self.html.push_str(tag.closing);
         }
-        let html = std::mem::take(&mut self.html);
-        if self.has_content {
-            self.messages.push(html);
+        if self.collapse_lines != 0 && self.content_lines > self.collapse_lines {
+            // Telegram Desktop ends the expandable region when a preformatted
+            // block starts. Keep its escaped text inside the quote.
+            self.html = expandable_blockquote(
+                &self
+                    .html
+                    .replace(BLOCKQUOTE_OPEN, "")
+                    .replace(BLOCKQUOTE_CLOSE, "")
+                    .replace(PREFORMATTED_OPEN, "")
+                    .replace(PREFORMATTED_CLOSE, ""),
+            );
         }
-        for tag in &self.tags {
-            self.html.push_str(&tag.opening);
-        }
-        self.length = 0;
-        self.has_content = false;
-    }
-
-    pub(crate) fn finish(mut self) -> Vec<String> {
-        self.flush();
-        self.messages
+        Some(RenderedText {
+            html: self.html,
+            text: self.text,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{HtmlWriter, MAX_TEXT_LENGTH, escape_html};
+    use super::{HtmlWriter, escape_html};
 
     #[test]
     fn escapes_text_and_link_attributes() {
         let mut writer = HtmlWriter::default();
         writer.text("<tag> & \"text\"");
-        assert_eq!(writer.finish(), vec!["&lt;tag&gt; &amp; &quot;text&quot;"]);
+        let rendered = writer.finish().unwrap();
+        assert_eq!(rendered.html, "&lt;tag&gt; &amp; &quot;text&quot;");
+        assert_eq!(rendered.text, "<tag> & \"text\"");
         assert_eq!(escape_html("a\"&<b>"), "a&quot;&amp;&lt;b&gt;");
     }
 
@@ -112,43 +135,14 @@ mod tests {
         let mut writer = HtmlWriter::default();
         writer.open("<b>", "</b>");
         writer.close();
-        assert!(writer.finish().is_empty());
+        assert!(writer.finish().is_none());
     }
 
     #[test]
     fn omits_whitespace_only_messages() {
         let mut writer = HtmlWriter::default();
         writer.text("  \n\t");
-        assert!(writer.finish().is_empty());
-    }
-
-    #[test]
-    fn reopens_nested_tags_when_splitting_long_messages() {
-        let mut writer = HtmlWriter::default();
-        writer.open("<b>", "</b>");
-        writer.open("<i>", "</i>");
-        writer.text(&"a".repeat(MAX_TEXT_LENGTH + 1));
-        writer.close();
-        writer.close();
-        let messages = writer.finish();
-        assert_eq!(messages.len(), 2);
-        assert_eq!(
-            messages[0],
-            format!("<b><i>{}</i></b>", "a".repeat(MAX_TEXT_LENGTH))
-        );
-        assert_eq!(messages[1], "<b><i>a</i></b>");
-    }
-
-    #[test]
-    fn never_splits_an_html_entity_or_unicode_character() {
-        let mut writer = HtmlWriter::default();
-        writer.text(&"&".repeat(MAX_TEXT_LENGTH - 1));
-        writer.text("🦀");
-        let messages = writer.finish();
-        assert_eq!(
-            messages,
-            vec!["&amp;".repeat(MAX_TEXT_LENGTH - 1), "🦀".into()]
-        );
+        assert!(writer.finish().is_none());
     }
 
     #[test]
@@ -160,29 +154,8 @@ mod tests {
         writer.text(" now");
         writer.close();
         assert_eq!(
-            writer.finish(),
-            vec!["<b>Run </b><code>a &lt; b</code><b> now</b>"]
+            writer.finish().unwrap().html,
+            "<b>Run </b><code>a &lt; b</code><b> now</b>"
         );
-    }
-
-    #[test]
-    fn keeps_long_code_blocks_valid_in_every_message() {
-        let mut writer = HtmlWriter::default();
-        writer.code(&"中".repeat(MAX_TEXT_LENGTH + 1), true);
-        let messages = writer.finish();
-        assert_eq!(
-            messages[0],
-            format!("<pre>{}</pre>", "中".repeat(MAX_TEXT_LENGTH))
-        );
-        assert_eq!(messages[1], "<pre>中</pre>");
-    }
-
-    #[test]
-    fn does_not_add_an_empty_message_at_the_limit() {
-        let mut writer = HtmlWriter::default();
-        writer.text(&"a".repeat(MAX_TEXT_LENGTH));
-        writer.open("<b>", "</b>");
-        writer.close();
-        assert_eq!(writer.finish(), vec!["a".repeat(MAX_TEXT_LENGTH)]);
     }
 }

@@ -60,7 +60,10 @@ for line in sys.stdin:
         Path('decision').write_text(request['result']['decision'])
         if request['result']['decision'] == 'accept':
             send({'method': 'item/completed', 'params': {'threadId': 'session-1', 'turnId': 'turn-1',
-                'item': {'type': 'agentMessage', 'text': '**Approved result**'}}})
+                'item': {'type': 'commandExecution', 'command': 'cat report.txt',
+                         'aggregatedOutput': 'Report start\n' + 'long line\n' * 500 + 'Report end', 'exitCode': 0}}})
+            send({'method': 'item/completed', 'params': {'threadId': 'session-1', 'turnId': 'turn-1',
+                'item': {'type': 'agentMessage', 'text': '**Approved result**\nSecond line\nThird line\nFourth line\nFifth line\nLast line'}}})
             send({'method': 'turn/completed', 'params': {'threadId': 'session-1',
                 'turn': {'id': 'turn-1', 'status': 'completed'}}})
 "##).unwrap();
@@ -87,7 +90,7 @@ fn message(id: i32, sender: u64, text: &str) -> Value {
         "from": {"id": sender, "is_bot": false, "first_name": "User"}, "text": text})
 }
 
-async fn request(stream: &mut TcpStream) -> (String, Value) {
+async fn request(stream: &mut TcpStream) -> (String, Vec<u8>) {
     let mut data = Vec::new();
     let headers_end = loop {
         if let Some(index) = data.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
@@ -121,11 +124,7 @@ async fn request(stream: &mut TcpStream) -> (String, Value) {
         assert!(count > 0, "request closed before body");
         data.extend_from_slice(&buffer[..count]);
     }
-    let body = if length == 0 {
-        json!({})
-    } else {
-        serde_json::from_slice(&data[headers_end..headers_end + length]).unwrap()
-    };
+    let body = data[headers_end..headers_end + length].to_vec();
     (path, body)
 }
 
@@ -139,10 +138,16 @@ async fn telegram_and_codex_share_the_core_session_and_approval_workflow() {
         let mut completed_tx = Some(completed_tx);
         let mut stage = 0;
         let mut approval_visible = false;
+        let mut document_count = 0;
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
             let (path, body) = request(&mut stream).await;
             let method = path.rsplit('/').next().unwrap().to_ascii_lowercase();
+            let json_body = if body.is_empty() || method == "senddocument" {
+                json!({})
+            } else {
+                serde_json::from_slice(&body).unwrap()
+            };
             let result = match method.as_str() {
                 "getme" => {
                     json!({"id": 123, "is_bot": true, "first_name": "Test", "username": "codebridge_bot", "can_join_groups": true, "can_read_all_group_messages": false, "supports_inline_queries": false, "has_main_web_app": false})
@@ -160,7 +165,7 @@ async fn telegram_and_codex_share_the_core_session_and_approval_workflow() {
                     ])
                 }
                 "getupdates" if stage == 1 && approval_visible => {
-                    assert_eq!(body["offset"], 103);
+                    assert_eq!(json_body["offset"], 103);
                     stage = 2;
                     json!([
                         {"update_id": 103, "callback_query": {"id": "wrong-user", "chat_instance": "chat", "from": {"id": 8, "is_bot": false, "first_name": "Other"}, "message": message(90, 123, "Approve?"), "data": "allow"}},
@@ -172,18 +177,40 @@ async fn telegram_and_codex_share_the_core_session_and_approval_workflow() {
                     json!([])
                 }
                 "sendmessage" => {
-                    let text = body["text"].as_str().unwrap();
-                    if body.get("reply_markup").is_some() {
+                    let text = json_body["text"].as_str().unwrap();
+                    if json_body.get("reply_markup").is_some() {
                         assert!(text.contains("Test approval"));
                         approval_visible = true;
-                    }
-                    if text.contains("<b>Approved result</b>") {
-                        assert_eq!(body["parse_mode"], "HTML");
+                    } else if text == "Started session: session-1" {
+                        assert_eq!(document_count, 0);
+                    } else {
+                        assert_eq!(document_count, 1);
+                        assert_eq!(json_body["parse_mode"], "HTML");
+                        assert!(text.starts_with("<blockquote expandable>"));
+                        assert!(text.ends_with("</blockquote>"));
+                        assert!(text.contains(
+                            "<b>Approved result</b>\nSecond line\nThird line\nFourth line\nFifth line\nLast line"
+                        ));
                         if let Some(tx) = completed_tx.take() {
                             let _ = tx.send(());
                         }
                     }
                     message(90, 123, text)
+                }
+                "senddocument" => {
+                    document_count += 1;
+                    assert_eq!(document_count, 1);
+                    let multipart = String::from_utf8(body).unwrap();
+                    assert!(multipart.contains("filename=\"output.txt\""));
+                    assert!(multipart.contains(&format!(
+                        "\r\n\r\nCommand\ncat report.txt\nReport start\n{}Report end\nExit code: 0\r\n",
+                        "long line\n".repeat(500)
+                    )));
+                    let mut result = message(91, 123, "");
+                    result["document"] =
+                        json!({"file_id":"output-id", "file_unique_id":"output-unique"});
+                    result.as_object_mut().unwrap().remove("text");
+                    result
                 }
                 other => panic!("unexpected Telegram method: {other}"),
             };

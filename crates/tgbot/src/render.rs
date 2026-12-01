@@ -2,7 +2,10 @@ use codebridge_core::AgentOutput;
 use codexbridge::{JsonlError, parse_jsonl};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
-use crate::text::{HtmlWriter, escape_html};
+use crate::text::{
+    BLOCKQUOTE_CLOSE, BLOCKQUOTE_OPEN, DEFAULT_COLLAPSE_LINES, HtmlWriter, RenderedText,
+    escape_html,
+};
 
 pub fn render_jsonl(stdout: &str) -> Result<Vec<String>, JsonlError> {
     let output = parse_jsonl(stdout)?;
@@ -10,9 +13,17 @@ pub fn render_jsonl(stdout: &str) -> Result<Vec<String>, JsonlError> {
 }
 
 pub fn render_output(output: &[AgentOutput]) -> Vec<String> {
-    let mut messages = Vec::new();
-    for output in output {
-        let mut writer = HtmlWriter::default();
+    render_output_with_collapse_lines(output, DEFAULT_COLLAPSE_LINES)
+        .map(|entry| entry.html)
+        .collect()
+}
+
+pub(crate) fn render_output_with_collapse_lines(
+    output: &[AgentOutput],
+    collapse_lines: usize,
+) -> impl Iterator<Item = RenderedText> + '_ {
+    output.iter().filter_map(move |output| {
+        let mut writer = HtmlWriter::new(collapse_lines);
         match output {
             AgentOutput::Message(markdown) => markdown_html(&mut writer, markdown),
             AgentOutput::Plan(markdown) => {
@@ -47,9 +58,8 @@ pub fn render_output(output: &[AgentOutput]) -> Vec<String> {
                 writer.text(message);
             }
         }
-        messages.extend(writer.finish());
-    }
-    messages
+        writer.finish()
+    })
 }
 
 fn heading(writer: &mut HtmlWriter, title: &str) {
@@ -127,7 +137,7 @@ fn markdown_html(writer: &mut HtmlWriter, markdown: &str) {
             Event::Start(Tag::BlockQuote(_)) => {
                 quote_depth += 1;
                 if quote_depth == 1 {
-                    writer.open("<blockquote>", "</blockquote>");
+                    writer.open(BLOCKQUOTE_OPEN, BLOCKQUOTE_CLOSE);
                 } else {
                     writer.text("› ");
                 }
@@ -151,7 +161,8 @@ fn markdown_html(writer: &mut HtmlWriter, markdown: &str) {
 mod tests {
     use serde_json::json;
 
-    use super::render_jsonl;
+    use super::{escape_html, render_jsonl, render_output_with_collapse_lines};
+    use codebridge_core::AgentOutput;
 
     fn exec_message(text: &str) -> String {
         json!({ "type": "item.completed", "item": { "type": "agent_message", "text": text } })
@@ -172,12 +183,70 @@ mod tests {
             "<code>code</code>",
             "<a href=\"https://example.com?a=1&amp;b=2\">Docs</a>",
             "• item",
-            "<pre>let value = 1 &lt; 2;\n</pre>",
+            "let value = 1 &lt; 2;\n",
         ] {
             assert!(html.contains(expected), "missing {expected} in {html}");
         }
         assert!(!html.contains("item.completed"));
         assert!(!html.contains("<p>"));
+    }
+
+    #[test]
+    fn collapses_only_above_five_rendered_lines() {
+        let five_lines = "**one**\ntwo\nthree\nfour\n<five>";
+        let html = render_jsonl(&exec_message(five_lines)).unwrap();
+        assert_eq!(html, ["<b>one</b>\ntwo\nthree\nfour\n&lt;five&gt;\n\n"]);
+
+        let html = render_jsonl(&exec_message(&format!("{five_lines}\nsix"))).unwrap();
+        assert_eq!(
+            html,
+            [
+                "<blockquote expandable><b>one</b>\ntwo\nthree\nfour\n&lt;five&gt;\nsix\n\n</blockquote>"
+            ]
+        );
+    }
+
+    #[test]
+    fn uses_a_single_blockquote_when_collapsing_quoted_markdown() {
+        let quote = "> **quoted**\n> second\n> third";
+        let short = render_jsonl(&exec_message(quote)).unwrap();
+        assert!(short[0].starts_with("<blockquote><b>quoted</b>"));
+
+        let long = render_jsonl(&exec_message(&format!("{quote}\n\nmore\nlast"))).unwrap();
+        assert!(long[0].starts_with("<blockquote expandable><b>quoted</b>"));
+        assert_eq!(long[0].matches("<blockquote").count(), 1);
+        assert_eq!(long[0].matches("</blockquote>").count(), 1);
+        assert!(long[0].contains("more\nlast"));
+    }
+
+    #[test]
+    fn renders_one_expandable_html_preview_per_entry() {
+        let text = format!("one\ntwo\nthree\nfour\nfive\n{}", "x".repeat(4096));
+        let jsonl = format!(
+            "{}\n{}",
+            exec_message(&text),
+            exec_message("separate entry")
+        );
+        let html = render_jsonl(&jsonl).unwrap();
+        assert_eq!(html.len(), 2);
+        assert_eq!(
+            html[0],
+            format!("<blockquote expandable>{text}\n\n</blockquote>")
+        );
+        assert_eq!(html[1], "separate entry\n\n");
+    }
+
+    #[test]
+    fn accepts_a_custom_threshold_and_can_disable_collapsing() {
+        let output = [AgentOutput::Message("one\ntwo\nthree".into())];
+        let collapsed = render_output_with_collapse_lines(&output, 2)
+            .next()
+            .unwrap();
+        assert!(collapsed.html.starts_with("<blockquote expandable>"));
+        let expanded = render_output_with_collapse_lines(&output, 0)
+            .next()
+            .unwrap();
+        assert_eq!(expanded.html, "one\ntwo\nthree\n\n");
     }
 
     #[test]
@@ -204,19 +273,10 @@ mod tests {
     }
 
     #[test]
-    fn keeps_long_markdown_formatted_across_message_boundaries() {
-        let html = render_jsonl(&exec_message(&format!("**{}**", "🦀".repeat(3000)))).unwrap();
-        assert_eq!(html.len(), 2);
-        assert!(
-            html.iter()
-                .all(|part| part.starts_with("<b>") && part.contains("</b>"))
-        );
-    }
-
-    #[test]
-    fn omits_trailing_paragraph_separators_after_an_exact_length_message() {
-        let html = render_jsonl(&exec_message(&format!("**{}**", "a".repeat(4096)))).unwrap();
-        assert_eq!(html, vec![format!("<b>{}</b>", "a".repeat(4096))]);
+    fn keeps_long_markdown_formatted_in_one_html_preview() {
+        let text = "🦀&".repeat(3000);
+        let html = render_jsonl(&exec_message(&format!("**{text}**"))).unwrap();
+        assert_eq!(html, [format!("<b>{}</b>\n\n", escape_html(&text))]);
     }
 
     #[test]
@@ -226,6 +286,38 @@ mod tests {
         assert!(html.starts_with("<b>Command</b>"));
         assert!(html.contains("<pre>**literal** &amp; &lt;ok&gt;</pre>"));
         assert!(html.contains("Exit code: 0"));
+    }
+
+    #[test]
+    fn keeps_all_command_output_inside_one_entry() {
+        let line = "  | `command` | <pre> & \"literal\" 🦀 |\n";
+        let output = format!("{}last line", line.repeat(130));
+        let jsonl = json!({
+            "method": "item/completed",
+            "params": {
+                "item": {
+                    "type": "commandExecution",
+                    "command": "cat output.md",
+                    "aggregatedOutput": output,
+                    "exitCode": 0
+                }
+            }
+        });
+        let entries = codexbridge::parse_jsonl(&jsonl.to_string()).unwrap();
+        let mut rendered = render_output_with_collapse_lines(&entries, 5);
+        let entry = rendered.next().unwrap();
+        assert!(rendered.next().is_none());
+        assert_eq!(
+            entry.text,
+            format!("Command\ncat output.md\n{output}\nExit code: 0")
+        );
+        assert_eq!(
+            entry.html,
+            format!(
+                "<blockquote expandable><b>Command</b>\ncat output.md\n{}\nExit code: 0</blockquote>",
+                escape_html(&output)
+            )
+        );
     }
 
     #[test]

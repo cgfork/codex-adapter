@@ -136,8 +136,14 @@ by the Codex subprocess and can also affect its own network requests. Set
 Each Telegram chat has its own active Codex thread and at most one running
 conversation turn. The first text prompt creates a session automatically.
 Completed agent messages, plans, commands, file changes, and errors are rendered
-and sent to the originating chat through `TelegramBot`; incremental deltas and
-protocol bookkeeping are omitted. Long replies are split to fit Telegram limits.
+and sent to the originating chat through `TelegramBot`. Each nonempty completed
+entry and each notice is sent once. Incremental deltas and protocol bookkeeping
+are omitted. Inline messages with more than five rendered lines appear as an
+expandable quote by default. Press Telegram's Expand control to reveal the full
+inline message. Entries exceeding 4096 UTF-16 code units are sent as a single
+UTF-8 `.txt` attachment containing the full entry. Open the attachment to read
+oversized content. Use `codebridge bridge --collapse-lines 10` to change the
+inline threshold or `--collapse-lines 0` to disable collapsing.
 
 | Telegram input | Behavior |
 | --- | --- |
@@ -325,13 +331,23 @@ blocks; file changes and errors get labeled messages. Raw JSON, protocol
 bookkeeping, and incremental deltas are omitted; completed items supply the
 authoritative text.
 
-Long messages are split at a maximum of 4096 UTF-16 code units of visible text.
-Every chunk has balanced HTML tags, intact entities, and complete Unicode
-characters. HTML from agent text is escaped. Empty output sends no messages.
+Each nonempty completed entry produces one Telegram message. Inline messages
+support up to 4096 UTF-16 code units of visible text and have balanced HTML tags,
+intact entities, and complete Unicode characters. Messages with more than five
+rendered lines are wrapped in an expandable quote by default. Telegram's Expand
+control reveals the full inline message. Trailing blank lines are ignored when
+applying the threshold. Any Markdown quotations in a collapsed entry become part
+of its expandable quote. Code blocks in a collapsed entry keep their full text
+and line breaks as part of the expandable quote.
+
+Entries exceeding the inline text limit are sent as one UTF-8 `.txt` attachment
+containing the entire entry. Open the attachment to read the full content.
+HTML from agent text is escaped. Empty output sends no messages.
 Invalid JSONL reports its line number before anything is sent, and Telegram
 send errors propagate to the library caller. Codebridge handles transport,
 output buffering, and ordered delivery separately.
 
-Use `tgbot::render_jsonl(&stdout)` to inspect the resulting HTML without sending
-Telegram messages. Test normalization with `cargo test -p codexbridge` and
-formatting with `cargo test -p tgbot --lib`.
+Use `tgbot::render_jsonl(&stdout)` to inspect the full HTML preview for each entry,
+including oversized entries. The send function selects inline delivery or a text
+attachment. Test normalization with `cargo test -p codexbridge` and formatting
+with `cargo test -p tgbot --lib`.
