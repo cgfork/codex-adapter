@@ -1,5 +1,5 @@
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     error::Error,
     fmt,
     future::{Future, pending, ready},
@@ -70,6 +70,7 @@ pub struct AppServer {
     stdin: Option<ChildStdin>,
     stdout: Lines<BufReader<ChildStdout>>,
     queued: VecDeque<Value>,
+    pub(crate) interactive_items: HashMap<(String, String, String), crate::interactive::ItemKind>,
     next_id: u64,
 }
 
@@ -114,6 +115,7 @@ impl AppServer {
             stdin: Some(stdin),
             stdout: BufReader::new(stdout).lines(),
             queued: VecDeque::new(),
+            interactive_items: HashMap::new(),
             next_id: 1,
         };
 
@@ -145,7 +147,7 @@ impl AppServer {
             json!({
                 "clientInfo": {
                     "name": "codebridge",
-                    "title": "Codebridge Telegram Bridge",
+                    "title": "Codebridge",
                     "version": env!("CARGO_PKG_VERSION")
                 }
             }),
@@ -162,7 +164,7 @@ impl AppServer {
             self.write(&json!({ "id": id, "method": method, "params": params }))
                 .await?;
             loop {
-                let response = self.read().await?.ok_or_else(|| {
+                let mut response = self.read().await?.ok_or_else(|| {
                     AppServerError::transport(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
                         "Codex app-server closed stdout while waiting for a response",
@@ -178,7 +180,9 @@ impl AppServer {
                         .into());
                     }
                     tracing::debug!(method, rpc_id = id, "Received Codex RPC response");
-                    return response.get("result").cloned().ok_or_else(|| {
+                    // A legacy thread/read can contain the complete history,
+                    // including large tool outputs. Move it out of the envelope.
+                    return response.get_mut("result").map(Value::take).ok_or_else(|| {
                         AppServerError::InvalidResponse {
                             method: method.to_owned(),
                             message: "response has no result",

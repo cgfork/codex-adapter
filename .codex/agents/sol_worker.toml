@@ -1,6 +1,6 @@
 name = "Sol-Worker"
 description = "Subagent for parallel coding and low-latency task execution."
-model = "gpt-6.1-sol"            # High efficiency, fast execution model
+model = "gpt-6.2-sol"            # High efficiency, fast execution model
 model_reasoning_effort = "xhigh"
 sandbox_mode = "workspace-write"
 developer_instructions = """

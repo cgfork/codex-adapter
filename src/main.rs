@@ -1,8 +1,9 @@
 mod bridge;
+mod share;
 
 use std::{
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{ExitCode, ExitStatus},
 };
 
@@ -14,17 +15,12 @@ use codexbridge::Codex;
 #[command(
     name = "codebridge",
     version,
-    about = "Run Codex tasks or bridge Codex to Telegram"
+    about = "Run Codex tasks, share saved sessions, or bridge Codex to Telegram"
 )]
 struct Cli {
-    #[arg(
-        short = 'C',
-        long,
-        global = true,
-        default_value = ".",
-        value_name = "PATH"
-    )]
-    cwd: PathBuf,
+    /// Override the working directory (default: saved project for interactive shares, otherwise .)
+    #[arg(short = 'C', long, global = true, value_name = "PATH")]
+    cwd: Option<PathBuf>,
     #[arg(long, global = true, default_value = "codex", value_name = "PATH")]
     codex: PathBuf,
     #[command(subcommand)]
@@ -33,6 +29,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    #[command(about = "Share a Codex snapshot or open an interactive chat with file previews")]
+    Share(share::Options),
     #[command(about = "Run a one-off Codex task and forward its raw output")]
     Exec {
         #[arg(value_name = "PROMPT", value_parser = nonblank_prompt)]
@@ -77,13 +75,14 @@ fn nonblank_prompt(prompt: &str) -> Result<String, String> {
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
+    let default_log_filter = match cli.command {
+        Command::Share(_) => "warn",
+        _ => "warn,codebridge=info,codebridge_core=info,tgbot=info,codexbridge=info",
+    };
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                tracing_subscriber::EnvFilter::new(
-                    "warn,codebridge=info,codebridge_core=info,tgbot=info,codexbridge=info",
-                )
-            }),
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default_log_filter)),
         )
         .with_writer(io::stderr)
         .with_ansi(false)
@@ -98,10 +97,12 @@ async fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> BridgeResult<u8> {
-    let cwd = cli.cwd.canonicalize().map_err(|error| {
+    // Keep an explicit `-C .` distinct from the default for a saved session.
+    let directory = cli.cwd.as_deref().unwrap_or(Path::new("."));
+    let cwd = directory.canonicalize().map_err(|error| {
         io::Error::new(
             error.kind(),
-            format!("invalid working directory {}: {error}", cli.cwd.display()),
+            format!("invalid working directory {}: {error}", directory.display()),
         )
     })?;
     if !cwd.is_dir() {
@@ -118,6 +119,10 @@ async fn run(cli: Cli) -> BridgeResult<u8> {
         Ok(())
     };
     match cli.command {
+        Command::Share(options) => {
+            share::run(codex, options, cli.cwd.is_some(), shutdown).await?;
+            Ok(0)
+        }
         Command::Exec { prompt } => {
             tracing::debug!("Starting one-off task");
             let output = codex
@@ -190,7 +195,7 @@ mod tests {
             "fake",
         ])
         .unwrap();
-        assert_eq!(cli.cwd.to_str(), Some("/tmp"));
+        assert_eq!(cli.cwd.as_deref(), Some(std::path::Path::new("/tmp")));
         assert_eq!(cli.codex.to_str(), Some("fake"));
         assert!(matches!(cli.command, Command::Exec { prompt } if prompt == "hello"));
     }

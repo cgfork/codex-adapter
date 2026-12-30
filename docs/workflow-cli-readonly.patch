@@ -1,0 +1,71 @@
+--- a/tools/workflow/src/config.rs
++++ b/tools/workflow/src/config.rs
+@@ -134,9 +134,15 @@
+ #[cfg(unix)]
+ pub fn protect(path: &Path, directory: bool) -> Result<()> {
+-    use std::os::unix::fs::PermissionsExt;
+-    fs::set_permissions(
+-        path,
+-        fs::Permissions::from_mode(if directory { 0o700 } else { 0o600 }),
+-    )?;
++    use std::os::unix::fs::{MetadataExt, PermissionsExt};
++    let mode = if directory { 0o700 } else { 0o600 };
++    let info = fs::symlink_metadata(path)?;
++    // Read-only mounts reject even a chmod that would keep the existing mode.
++    // Preserve the ownership requirement that chmod normally enforces.
++    // SAFETY: geteuid takes no arguments and has no preconditions.
++    let uid = unsafe { libc::geteuid() };
++    if info.uid() == uid && info.mode() & 0o7777 == mode {
++        return Ok(());
++    }
++    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+     Ok(())
+ }
+--- a/tools/workflow/src/tests.rs
++++ b/tools/workflow/src/tests.rs
+@@ -1850,4 +1850,45 @@
+ #[cfg(unix)]
+ #[test]
++fn reading_private_config_preserves_existing_permissions_and_change_times() {
++    use std::os::unix::fs::{MetadataExt, PermissionsExt};
++
++    let root = tempfile::tempdir().unwrap();
++    let store = Store {
++        directory: root.path().join("workflow"),
++    };
++    let file = store.directory.join("config.json");
++    store
++        .save(
++            "config.json",
++            &Settings {
++                namespace: "example".into(),
++            },
++        )
++        .unwrap();
++    let change_time = |path: &std::path::Path| {
++        let info = fs::symlink_metadata(path).unwrap();
++        (info.ctime(), info.ctime_nsec())
++    };
++    let before = (change_time(&store.directory), change_time(&file));
++    std::thread::sleep(std::time::Duration::from_millis(10));
++    assert_eq!(
++        store.read::<Settings>("config.json").unwrap().namespace,
++        "example"
++    );
++    assert_eq!((change_time(&store.directory), change_time(&file)), before);
++
++    // Insecure modes must still be corrected before returning any settings.
++    fs::set_permissions(&store.directory, fs::Permissions::from_mode(0o755)).unwrap();
++    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
++    store.read::<Settings>("config.json").unwrap();
++    assert_eq!(
++        fs::metadata(&store.directory).unwrap().mode() & 0o7777,
++        0o700
++    );
++    assert_eq!(fs::metadata(&file).unwrap().mode() & 0o7777, 0o600);
++}
++
++#[cfg(unix)]
++#[test]
+ fn private_config_permissions_and_symlinks() {
+     use std::os::unix::fs::{PermissionsExt, symlink};

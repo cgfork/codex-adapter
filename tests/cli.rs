@@ -48,7 +48,15 @@ fn top_level_help_documents_commands_and_global_options() {
         let output = run(codebridge().args(arguments));
         assert_success(&output);
         let help = text(&output.stdout);
-        for expected in ["Usage:", "codebridge", "exec", "bridge", "--cwd", "--codex"] {
+        for expected in [
+            "Usage:",
+            "codebridge",
+            "exec",
+            "bridge",
+            "share",
+            "--cwd",
+            "--codex",
+        ] {
             assert!(
                 help.contains(expected),
                 "missing {expected:?} in help: {help}"
@@ -67,7 +75,7 @@ fn top_level_help_documents_commands_and_global_options() {
 
 #[test]
 fn subcommand_help_works_without_a_telegram_token() {
-    for subcommand in ["exec", "bridge"] {
+    for subcommand in ["exec", "bridge", "share"] {
         for arguments in [[subcommand, "--help"], ["help", subcommand]] {
             let output = run(codebridge().args(arguments));
             assert_success(&output);
@@ -78,7 +86,30 @@ fn subcommand_help_works_without_a_telegram_token() {
                     "missing {expected:?} in help: {help}"
                 );
             }
-            if subcommand == "exec" {
+            if subcommand == "share" {
+                for expected in [
+                    "SESSION_ID",
+                    "--list",
+                    "--archived",
+                    "--interactive",
+                    "--workspace-write",
+                    "--allow-network",
+                    "--command-details",
+                    "--file",
+                    "--public",
+                    "--advertise-ip",
+                    "0.0.0.0",
+                    "HTTP",
+                    "--base-url",
+                    "--port",
+                    "--expires-in",
+                ] {
+                    assert!(
+                        help.contains(expected),
+                        "missing {expected:?} in share help: {help}"
+                    );
+                }
+            } else if subcommand == "exec" {
                 assert!(help.to_lowercase().contains("prompt"), "exec help: {help}");
                 assert!(
                     !help.contains("--allowed-user-id"),
@@ -107,6 +138,84 @@ fn subcommand_help_works_without_a_telegram_token() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn invalid_share_options_are_rejected_before_starting_codex() {
+    let cases: &[&[&str]] = &[
+        &[],
+        &[""],
+        &["  "],
+        &["one", "two"],
+        &["--public"],
+        &["--list", "id"],
+        &["--list", "--public"],
+        &["--list", "--advertise-ip", "192.0.2.10"],
+        &["--list", "--port", "3000"],
+        &["--list", "--expires-in", "10"],
+        &["--list", "--interactive"],
+        &["--archived", "--interactive"],
+        &["--list", "--file", "index.html"],
+        &["--list", "--workspace-write"],
+        &["--list", "--allow-network"],
+        &["--list", "--command-details", "full"],
+        &["id", "--command-details", "commands"],
+        &["--interactive", "--command-details", "raw"],
+        &["--interactive", "--command-details"],
+        &["id", "--allow-network"],
+        &["--public", "id", "--allow-network"],
+        &["id", "--workspace-write"],
+        &["id", "--file", "index.html"],
+        &["--interactive", "--file"],
+        &["--archived", "--public"],
+        &["--archived", "--port", "3000"],
+        &["id", "--archived"],
+        &["id", "--port", "0"],
+        &["id", "--expires-in", "0"],
+        &["id", "--base-url", "https://example.org"],
+        &["id", "--advertise-ip", "192.0.2.10"],
+        &["id", "--public", "--advertise-ip"],
+        &["id", "--public", "--advertise-ip", "0.0.0.0"],
+        &["id", "--public", "--advertise-ip", "127.0.0.1"],
+        &["id", "--public", "--advertise-ip", "224.0.0.1"],
+        &["id", "--public", "--advertise-ip", "255.255.255.255"],
+        &["id", "--public", "--advertise-ip", "::1"],
+        &["id", "--public", "--advertise-ip", "bad-address"],
+        &[
+            "id",
+            "--advertise-ip",
+            "192.0.2.10",
+            "--base-url",
+            "https://example.org",
+            "--port",
+            "9000",
+        ],
+        &[
+            "id",
+            "--public",
+            "--base-url",
+            "https://example.org",
+            "--port",
+            "9000",
+        ],
+    ];
+    for args in cases {
+        let output = run(codebridge().arg("share").args(*args));
+        assert_eq!(output.status.code(), Some(2), "arguments {args:?}");
+    }
+    for origin in [
+        "http://example.org",
+        "file:///tmp/page",
+        "https://host/path",
+        "https://host?q",
+        "https://host/#fragment",
+        "https://user:dummy-secret@host",
+    ] {
+        let output =
+            run(codebridge().args(["share", "id", "--port", "3000", "--base-url", origin]));
+        assert_eq!(output.status.code(), Some(2), "origin {origin:?}");
+        assert!(!text(&output.stderr).contains("dummy-secret"));
     }
 }
 

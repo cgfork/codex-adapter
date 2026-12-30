@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#ffffff">
+  <title>Codebridge Workspace</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <svg class="svg-sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 2 1.65 6.35L20 10l-6.35 1.65L12 18l-1.65-6.35L4 10l6.35-1.65L12 2Z"/><path d="m19 17 .55 1.45L21 19l-1.45.55L19 21l-.55-1.45L17 19l1.45-.55L19 17Z"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2v-6.5A7.5 7.5 0 1 1 20 11.5Z"/><path d="M7 10.5h9M7 14h6"/></symbol>
+    <symbol id="i-files" viewBox="0 0 24 24"><path d="M8 3h7l5 5v12a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M15 3v5h5M10 13h7M10 17h7"/><path d="M4 7v14"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8m-4-3v3"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-13-2 16"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 18v3h16v-3"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6"/></symbol>
+    <symbol id="i-collapse" viewBox="0 0 24 24"><path d="M3 9h6V3m12 6h-6V3M3 15h6v6m12-6h-6v6"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0 1 4M20 4v6h-6"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="m10 13 4-4m-6 8H6a4 4 0 0 1 0-8h3m7-2h2a4 4 0 0 1 0 8h-3"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m4 18 5-5 3 3 4-5 5 6"/></symbol>
+  </svg>
+
+  <div class="app-shell" id="app-shell">
+    <header class="app-header">
+      <div class="identity" aria-label="Codebridge">
+        <svg class="brand-mark" viewBox="0 0 38 38" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+          <path d="M6 12 19 4l13 8-13 8L6 12Z" fill="#3869f2"/>
+          <path d="M6 19 19 27l13-8v7L19 34 6 26v-7Z" fill="#2c59d8"/>
+          <path d="m6 12 13 8 13-8v7l-13 8L6 19v-7Z" fill="#6f98ff"/>
+        </svg>
+        <span class="brand-name">Codebridge</span>
+      </div>
+      <div class="header-context">
+        <span class="header-divider" aria-hidden="true"></span>
+        <details class="context-details" id="context-details">
+          <summary id="context-summary"><span id="context-label">Workspace</span><svg class="icon" aria-hidden="true"><use href="#i-chevron"></use></svg></summary>
+          <div class="context-popover">
+            <strong>Workspace context</strong>
+            <p id="context-explanation">Session details will appear here.</p>
+            <dl><dt>Project folder</dt><dd id="source-description">—</dd><dt>Command network</dt><dd id="network-description">—</dd><dt>Command details</dt><dd id="command-details-description">—</dd></dl>
+          </div>
+        </details>
+        <span class="source-badge" id="workspace-source" hidden></span>
+        <span class="network-badge mobile-network" id="mobile-network-badge" hidden></span>
+      </div>
+      <div class="header-actions">
+        <span class="connection" id="connection" role="status"><span class="connection-dot"></span><span id="connection-text">Connecting</span></span>
+        <span class="network-badge desktop-network" id="network-badge" hidden></span>
+        <span class="access-badge" id="access-badge" hidden></span>
+        <button class="header-button" id="copy-link" type="button" title="Copy workspace link"><svg class="icon"><use href="#i-link"></use></svg><span>Copy link</span></button>
+      </div>
+    </header>
+
+    <nav class="mobile-tabs" aria-label="Workspace views">
+      <button class="mobile-tab is-active" id="tab-chat" type="button" aria-pressed="true"><svg class="icon"><use href="#i-chat"></use></svg> Chat</button>
+      <button class="mobile-tab" id="tab-files" type="button" aria-pressed="false"><svg class="icon"><use href="#i-files"></use></svg> Files <span class="tab-count" id="tab-file-count" hidden></span></button>
+    </nav>
+
+    <div class="workspace" id="workspace">
+      <section class="chat-panel" id="chat-panel" aria-label="Chat with Codex">
+        <div class="panel-heading chat-heading">
+          <div class="heading-title"><span class="heading-icon chat-heading-icon"><svg class="icon"><use href="#i-chat"></use></svg></span><h1>Conversation</h1></div>
+          <span class="model-badge" id="model-badge" hidden></span>
+        </div>
+        <div class="chat-scroll" id="chat-scroll">
+          <div class="chat-content" id="chat-content">
+            <div class="chat-empty" id="chat-empty">
+              <span class="welcome-mark"><svg class="icon"><use href="#i-spark"></use></svg></span>
+              <h2>What would you like to build?</h2>
+              <p>Write a prompt below or start with an example.</p>
+              <div class="suggestions">
+                <button type="button" data-example="Build a single-page HTML dashboard with a weekly trend chart and a working date filter. Use sample data."><svg class="icon"><use href="#i-monitor"></use></svg>Build a dashboard</button>
+                <button type="button" data-example="Draft a Markdown project brief with a goal, milestones, open questions, and next steps."><svg class="icon"><use href="#i-files"></use></svg>Draft a project brief</button>
+              </div>
+            </div>
+            <div class="message-list" id="message-list" aria-live="polite" aria-relevant="additions text"></div>
+            <div class="chat-error" id="chat-error" role="alert" hidden></div>
+            <div class="working-row" id="working-row" role="status" hidden><span class="working-spinner"></span><span id="working-text">Codex is working</span></div>
+          </div>
+        </div>
+        <div class="composer-wrap">
+          <form class="composer" id="composer-form">
+            <label class="sr-only" for="prompt">Message Codex</label>
+            <textarea id="prompt" rows="1" placeholder="Ask Codex to build or change something…" autocomplete="off" spellcheck="true"></textarea>
+            <div class="composer-bottom"><span class="composer-hint">Enter to send · Shift+Enter for a new line</span><div class="composer-actions"><button class="stop-button" id="stop-button" type="button" title="Stop generation" hidden><svg class="icon"><use href="#i-stop"></use></svg><span>Stop</span></button><button class="send-button" id="send-button" type="submit" title="Send message" aria-label="Send message" disabled><svg class="icon"><use href="#i-arrow-up"></use></svg></button></div></div>
+          </form>
+          <p class="composer-note">Anyone with this link can send prompts using the host's Codex account.</p>
+        </div>
+        <div class="splitter" id="splitter" role="separator" aria-label="Resize conversation"
+          aria-orientation="vertical" aria-controls="chat-panel" tabindex="0"
+          aria-valuenow="39" title="Drag to resize or double-click to reset"></div>
+      </section>
+
+      <section class="file-panel" id="file-panel" aria-label="Generated files">
+        <div class="panel-heading file-heading">
+          <div class="heading-title"><span class="heading-icon file-heading-icon"><svg class="icon"><use href="#i-files"></use></svg></span><h2>Files</h2><span class="file-count" id="file-count" hidden></span></div>
+          <div class="file-heading-right"><span class="file-meta" id="file-meta"></span></div>
+        </div>
+        <div class="file-toolbar" id="file-toolbar">
+          <label class="file-select-wrap" for="file-select"><svg class="icon"><use href="#i-files"></use></svg><select id="file-select" aria-label="Choose a file" disabled><option>No files yet</option></select><svg class="icon select-chevron"><use href="#i-chevron"></use></svg></label>
+          <div class="toolbar-spacer"></div>
+          <div class="segmented" id="view-modes" aria-label="File view">
+            <button class="segment is-active" id="mode-preview" type="button" title="Preview" aria-pressed="true"><svg class="icon"><use href="#i-eye"></use></svg><span>Preview</span></button>
+            <button class="segment" id="mode-source" type="button" title="Source" aria-pressed="false"><svg class="icon"><use href="#i-code"></use></svg><span>Source</span></button>
+          </div>
+          <div class="toolbar-rule"></div>
+          <div class="segmented viewport-switch" id="viewport-switch" aria-label="Preview size">
+            <button class="segment is-active" id="viewport-desktop" type="button" title="Desktop preview" aria-label="Desktop preview" aria-pressed="true"><svg class="icon"><use href="#i-monitor"></use></svg></button>
+            <button class="segment" id="viewport-phone" type="button" title="Phone preview" aria-label="Phone preview" aria-pressed="false"><svg class="icon"><use href="#i-phone"></use></svg></button>
+          </div>
+          <div class="toolbar-rule"></div>
+          <button class="tool-button" id="refresh-file" type="button" title="Refresh preview" aria-label="Refresh preview" disabled><svg class="icon"><use href="#i-refresh"></use></svg></button>
+          <button class="tool-button" id="download-file" type="button" title="Download file" aria-label="Download file" disabled><svg class="icon"><use href="#i-download"></use></svg></button>
+          <button class="tool-button" id="expand-file" type="button" title="Expand files" aria-label="Expand files" aria-pressed="false"><svg class="icon"><use href="#i-expand"></use></svg></button>
+        </div>
+        <div class="file-canvas" id="file-canvas">
+          <div class="file-empty" id="file-empty">
+            <span class="empty-icon"><svg class="icon"><use href="#i-files"></use></svg></span>
+            <h3>No files yet</h3>
+            <p>Ask Codex to create a file, then preview or download it here.</p>
+          </div>
+          <div class="viewer-shell" id="viewer-shell" hidden><div class="viewer-stage" id="viewer-stage"></div></div>
+        </div>
+      </section>
+    </div>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

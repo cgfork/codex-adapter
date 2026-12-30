@@ -38,8 +38,18 @@ impl Codex {
         self
     }
 
-    pub(crate) fn working_directory(&self) -> &Path {
+    pub fn working_directory(&self) -> &Path {
         &self.working_directory
+    }
+
+    /// Change projects without resolving an explicit relative executable a
+    /// second time inside the newly selected project.
+    pub fn with_working_directory(mut self, directory: impl Into<PathBuf>) -> Self {
+        if self.executable.is_relative() && self.executable.components().count() > 1 {
+            self.executable = self.working_directory.join(self.executable);
+        }
+        self.working_directory = directory.into();
+        self
     }
 
     pub(crate) fn command(&self) -> Command {

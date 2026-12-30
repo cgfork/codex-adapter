@@ -1,6 +1,6 @@
 name = "Astra"
 description = "Root orchestrator for task planning and delegation."
-model = "gpt-6-astra"
+model = "gpt-6.3-astra"
 model_reasoning_effort = "xhigh" 
 sandbox_mode = "workspace-write"
 developer_instructions = """

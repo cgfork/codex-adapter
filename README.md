@@ -1,8 +1,9 @@
 # Codebridge
 
-A Rust CLI that runs one-off Codex tasks or connects Telegram chats to a Codex
-app-server. Requires Rust 1.85 or newer, Cargo, and an installed, authenticated
-Codex executable. Codebridge uses the existing Codex configuration and credentials.
+A Rust CLI for interactive Codex chat with file previews, read-only session
+links, one-off tasks, and a Telegram bridge. Requires Rust 1.85 or
+newer, Cargo, and an installed, authenticated Codex executable. Codebridge uses
+the existing Codex configuration and credentials.
 
 ## Install and run
 
@@ -19,15 +20,21 @@ To install the executable on `PATH` using the checked-in dependency versions:
 cargo install --path . --locked
 ```
 
-The CLI requires one of two subcommands:
+Choose a subcommand for the task you want to run.
 
 ```text
 codebridge [--cwd <PATH>] [--codex <PATH>] exec <PROMPT>
+codebridge [--cwd <PATH>] [--codex <PATH>] share --list [--archived]
+codebridge [--cwd <PATH>] [--codex <PATH>] share [SESSION_ID] --interactive [--file <PATH>]... [--allow-network] [--workspace-write] [--command-details <MODE>] [--public] [--port <PORT>] [--expires-in <SECONDS>]
+codebridge [--cwd <PATH>] [--codex <PATH>] share <SESSION_ID> [--public [--advertise-ip <IPV4>]] [--port <PORT>] [--expires-in <SECONDS>]
+codebridge [--cwd <PATH>] [--codex <PATH>] share <SESSION_ID> --base-url <ORIGIN> --port <PORT> [--expires-in <SECONDS>]
 codebridge [--cwd <PATH>] [--codex <PATH>] bridge [--proxy <URL>] [--allowed-user-id <USER_ID>]
 ```
 
-`--cwd` (also `-C`) defaults to `.` and is resolved against Codebridge's startup
-directory before Codex starts. `--codex` defaults to `codex` on `PATH`; use an
+`--cwd` (also `-C`) defaults to the saved session's working directory when
+sharing it interactively. All other commands default to `.`. Explicit relative
+paths resolve against the directory where Codebridge starts.
+`--codex` defaults to `codex` on `PATH`. Use an
 absolute path to select a particular installation. Both options work before or
 after the subcommand. `--help` and `--version` are available without starting Codex.
 
@@ -68,6 +75,290 @@ Ctrl-C cancels the task, terminates and waits for the Codex subprocess, and exit
 with code 130. Buffered task output is discarded when cancelled.
 
 This mode does not use Telegram and does not require `TELOXIDE_TOKEN`.
+
+## Chat with Codex and preview files
+
+Run the following command from your project and open the printed link.
+
+```sh
+codebridge share --interactive
+```
+
+Chat on the left and open generated files on the right. Try asking for a
+single-page HTML report with a chart, then ask Codex to change the colors.
+The viewer updates when the file changes. Click a generated filename in chat
+to open its latest version. Expand **Code in this reply** to see the original
+code from that message. You can also inspect the source, test the page at
+phone width, expand the preview, or download the file. Drag the divider to
+resize the panels. On a phone, use the **Chat** and **Files** tabs.
+
+![Interactive chat and a sample HTML report](docs/interactive-desktop.png)
+
+See the mobile examples for [chat](docs/interactive-mobile-chat.png)
+and [file preview](docs/interactive-mobile-file.png).
+
+### Start from a saved conversation
+
+```sh
+codebridge share --list
+codebridge share SESSION_ID --interactive --public --port 8787
+```
+
+Replace `SESSION_ID` with the ID from the first column. The page shows the
+saved messages immediately. The first prompt creates a separate
+[Codex thread](https://developers.openai.com/codex/app-server/) with the
+saved history. New messages stay in this branch. The host terminal prints the
+new ID under **Interactive session ID**. To reopen those messages and their
+exports after a restart, run `codebridge share SESSION_ID --interactive` with
+that new ID. As with other Codex threads,
+long conversations may use summaries of earlier turns in the model's context.
+Omit the ID for a fresh chat.
+
+By default, Codex and the file viewer use the project directory recorded in
+the saved session. The terminal prints the resolved directory. In the browser,
+open **Session branch** to see where the project selection came from and
+whether Codex commands have network access. The UI omits the absolute path.
+Use `-C /path/to/project` to override the saved directory or `-C .` to use the
+launch directory. If the saved directory is missing or inaccessible, the
+command asks for an explicit directory before opening a link.
+
+Copy the entire URL into Feishu. Keep Codebridge running. Everyone with the
+link shares one conversation and can see new messages as they arrive.
+**Enter** sends, **Shift+Enter** inserts a line break, and **Stop** interrupts
+the current turn. Only one turn can run at a time. Reopening the link restores
+the conversation and available files while the server is running. **Ctrl-C**
+or the time limit (24 hours by default) closes the link and stops active work.
+Set `--expires-in 3600` for one hour.
+
+**Give interactive links only to trusted people.** Anyone who can reach one
+can send prompts using your Codex account, consume your usage allowance, and
+ask about files or context available to Codex. The default requests a
+read-only filesystem sandbox. That setting still permits reading files.
+For a link that only displays the conversation, omit `--interactive`.
+
+The default listener is `127.0.0.1`. Use `--public` for direct, unencrypted
+HTTP on all IPv4 interfaces on a trusted network. Recipients must be able to
+reach the chosen computer and port. The same `--advertise-ip` and
+[HTTPS proxy options](#use-your-own-https-reverse-proxy) work in both modes.
+For a proxy, forward all methods under `/s/`, including the trailing slash,
+and allow a response time of at least 20 seconds for chat updates. The browser
+uses HTTP long polling for updates and POST requests to send or stop a turn.
+It needs no WebSocket upgrade. An idle poll waits up to 18 seconds. Changes
+wake the poll immediately and adjacent events are batched for 35 ms.
+
+### Inspect commands in the chat
+
+Expand a command under the prompt that started it to see the command line,
+project-relative folder, elapsed time and exit status. A dot in the **Folder**
+field means the project root. Each command keeps its own output, including
+when several run at once. Use **Copy** to copy the displayed text. The same
+controls are available in [Chat on a phone](docs/interactive-commands-mobile.png).
+
+![Expanded command and its output beside a generated report](docs/interactive-commands.png)
+
+Choose the detail level when starting the interactive server.
+
+| `--command-details` | What everyone with the link can see | Default for |
+| --- | --- | --- |
+| `commands` | Command lines, folders, timing and exit status | `--public` or `--base-url` |
+| `full` | All of the above plus captured terminal output | Local links |
+| `off` | General progress only | Explicit choice |
+
+To share output on a trusted network, use the following command.
+
+```sh
+codebridge share SESSION_ID --interactive --public --port 8787 --command-details full
+```
+
+Output appears as Codex reports complete lines. Some commands only return
+output when they finish. Codebridge keeps the latest 100 commands from this
+live chat in memory, with up to 4 KiB of command text and 16 KiB of output
+per command. Reloading the link restores those entries. Opening a saved
+session does not publish its historical terminal logs.
+
+**Commands and output can reveal private data.** Codebridge masks common
+credentials before sending details to the browser. It abbreviates the host's
+home directory as `[home]` and the project directory as `[project]`. File names
+and subdirectories remain visible. **Copy** includes those placeholders.
+The filter can miss secrets, database rows and other sensitive text. Use `off` to hide
+command details. This setting does not hide information included in chat
+messages or generated files. It does not grant network or file access.
+
+### Access internal services from Codex
+
+`--public` controls who can connect to the web server. Codex commands start
+with network access disabled even if the saved session allowed it. To let
+someone you trust run network queries from a shared chat, add `--allow-network`.
+
+```sh
+codebridge share SESSION_ID --interactive --public --port 8787 --allow-network
+```
+
+This keeps project files read-only unless you also specify `--workspace-write`.
+It allows outbound requests, including requests that can change remote data.
+Use read-only service credentials for reporting. The host still needs the
+necessary VPN, DNS, credentials, and permissions. The flag does not change
+the sandbox of generated HTML previews.
+
+### Troubleshoot a sandbox denial
+
+Expand the [failed command](docs/interactive-command-permissions.png) to
+check which step failed. Earlier steps in a shell command may have run.
+When Codex replaces the final output with a generic sandbox denial,
+`--command-details full` keeps complete, filtered lines already shown in chat.
+
+`--workspace-write` allows edits within the project. Tools that update a
+configuration file or its permissions in the home directory can still fail
+with `Read-only file system`, even for a status query. Network access is
+independent of file permissions.
+
+For example, some Unix builds of the Workflow CLI call `chmod` on every
+configuration read. A [patch for the Workflow CLI](docs/workflow-cli-readonly.patch)
+skips that call when the current user owns the directory or file and its
+permissions are already correct. The patch targets the Workflow source tree
+with `libc` in its Unix dependencies. It includes a regression test. To use
+a compatible CLI for just one share, put its directory first on `PATH`.
+
+```sh
+PATH="/path/to/compatible/bin:$PATH" codebridge share SESSION_ID --interactive --allow-network
+```
+
+### Preview generated files automatically
+
+Ask Codex to export a result as JSON, CSV or another supported type. The
+**Files** panel opens the linked result. Click **Open in Files** in the chat
+to return to it, or use the download link to save a copy. JSON previews
+preserve long numeric IDs and the exact text of the file.
+
+![A JSON export in the chat and file viewer](docs/interactive-json.png)
+
+By default, Codebridge turns complete files in Codex replies into downloads
+and previews in memory. It asks Codex to include a filename on the opening
+line of each fenced code block, such as `html filename=report.html`.
+Self-contained HTML works best. HTML previews run in a sandboxed frame
+with inline scripts and styles enabled. The preview blocks external scripts,
+network requests from scripts, and access to the parent chat. The viewer
+also handles Markdown, plain text, source code and common raster images.
+
+For exports saved on disk, enable `--workspace-write`. This grants Codex
+write access to the project, including files outside the viewer.
+
+```sh
+codebridge share SESSION_ID --interactive --workspace-write
+```
+
+The viewer follows Codex file changes and local Markdown links in its
+answers. For example, a Python script can write `tmp/report.json` and
+Codex can reply with `[Download JSON](./tmp/report.json)`. Codebridge
+checks that the linked file was written during that turn, then adds it
+to the viewer. No filename argument is needed. If a save fails, Codex
+is asked to explain the failure and provide a browser-only file.
+
+Reopening a saved conversation can restore several past exports, even in
+read-only mode. Review **Files** before sending the link. Restoration
+requires the original project, a link in a saved answer, and a modification
+time within a completed turn. Files that are missing, changed later, or
+lack matching turn timestamps are skipped. Switching to another project
+with `-C` disables automatic recovery of disk files from the saved session.
+
+To include additional project files, `--file` remains optional and
+repeatable. Codebridge refreshes tracked files about once a second.
+
+```sh
+codebridge -C /path/to/demo share --interactive --file index.html --file notes.md
+```
+
+The server never lists the project directory.
+Hidden and sensitive configuration paths are excluded. Limits are 24 files,
+8 MiB per file, 32 MiB total and 64 KiB per prompt. A download preserves
+the file on the recipient's device after the link closes.
+
+## Share a saved session on the web
+
+Use `codebridge share` to make a read-only snapshot. The recipient opens a
+normal web page on [mobile](docs/share-mobile.png) or [desktop](docs/share-desktop.png).
+You can send the link yourself in Feishu or any other messenger. Sharing needs
+no bot token, Feishu integration, or running Telegram bridge.
+
+1. Find the ID in the first column. The second column shows the session name
+   or a short preview, so run this in a private terminal.
+
+   ```sh
+   codebridge share --list
+   codebridge share --list --archived
+   ```
+
+2. Replace `SESSION_ID` with the chosen ID. Preview the printed
+   `http://127.0.0.1:…` URL on this computer, check for sensitive text, and
+   press Ctrl-C to stop the preview.
+
+   ```sh
+   codebridge share SESSION_ID
+   ```
+
+3. For direct access on a trusted network, run the command below.
+   `--public` binds to `0.0.0.0` on all IPv4 interfaces. Codebridge prints an
+   HTTP link using this computer's network address and the selected port.
+   Omit `--port` to choose a free port automatically.
+
+   ```sh
+   codebridge share SESSION_ID --public --port 8787
+   ```
+
+4. Check the printed URL and copy the whole link, including `/s/…`, into
+   Feishu. The recipient needs network access to that IP and TCP port, for
+   example over the same LAN or VPN. Keep Codebridge running and the computer
+   online. Press **Ctrl-C** to stop sharing. The link expires after
+   24 hours by default. Use `--expires-in 3600` for an hour.
+
+**Direct links use unencrypted HTTP.** Codebridge leaves firewall and router
+settings unchanged. A private IP address generally works only within the
+corresponding network. For access across the internet, you can use
+[your own HTTPS reverse proxy](#use-your-own-https-reverse-proxy).
+
+On a computer with multiple network interfaces, the automatically chosen IP
+may be unreachable from the recipient's network. Use `--advertise-ip` to
+print a link with the appropriate IPv4 address. This changes only the URL.
+The listener still accepts connections on all IPv4 interfaces. If Codebridge
+cannot detect an address, it warns and prints a local preview link.
+
+```sh
+codebridge share SESSION_ID --public --port 8787 --advertise-ip 192.168.1.42
+```
+
+Each run reads the saved session again and generates a fresh random link.
+The snapshot stays in memory and never updates. Codebridge closes its Codex
+connection before serving the page. Readers can follow a numbered message
+link to jump to that message, and they can see the entire snapshot. They have
+no way to browse other sessions, run commands, or reply.
+
+**Check what you share.** The page includes text prompts and Codex answers.
+It omits progress updates marked as commentary, reasoning items, tool output,
+file changes, attachments, and session metadata. Any secrets, private paths,
+or copied tool output in the visible messages remain visible. Anyone with the
+link and network access can read the page, including link-preview services.
+Stopping the server cannot recall saved copies.
+
+The list covers sessions saved by Codex across projects, including sessions
+created by the bridge. Use the same Codex installation and `CODEX_HOME` as the
+original session. One-off `codebridge exec` and Telegram `/exec` tasks are ephemeral
+and have no saved session to share.
+
+### Use your own HTTPS reverse proxy
+
+If you already run an HTTPS proxy, forward the original request path under
+`/s/` to `http://127.0.0.1:8787` on the same machine. Use a dedicated port,
+disable caching, and keep the secret path out of access logs. For example,
+with a proxy configured for `share.example.com`, run the following command.
+
+```sh
+codebridge share SESSION_ID --port 8787 --base-url https://share.example.com
+```
+
+`--base-url` sets the origin in the printed URL and requires `--port`. Supply
+your own proxy and TLS certificate. In this mode Codebridge listens on
+`127.0.0.1` so only the local proxy and other local clients can reach it
+directly. Use `--base-url` and `--public` separately.
 
 ## Telegram bridge
 
@@ -195,8 +486,10 @@ noninteractive exec transport and does not offer Telegram approval buttons.
 The `codebridge` and standalone `tgbot` binaries initialize `tracing` and write
 timestamped logs to stderr, with levels, module targets, and fields such as chat,
 thread, turn, and RPC IDs. Libraries emit events through the caller's subscriber.
-The default filter is `warn,codebridge=info,codebridge_core=info,tgbot=info,codexbridge=info`: application
+The default filter for `exec` and `bridge` is `warn,codebridge=info,codebridge_core=info,tgbot=info,codexbridge=info`. Application
 lifecycle events are visible, while dependencies log warnings and errors.
+`share` defaults to `warn` and writes its instructions to stderr, leaving stdout
+for the session list or a single URL.
 
 Set `RUST_LOG` to override the filter, for example:
 
@@ -215,9 +508,12 @@ metadata without logging prompt text, message bodies, bot tokens, or proxy URLs.
 
 ## Workspace and development
 
-- `src/`: CLI and composition of the Telegram and Codex adapters.
+- `src/`: CLI, sharing server, and composition of the Telegram and Codex adapters.
+- `ui/`: browser HTML, CSS, and JavaScript for chat, file previews, and snapshots.
+  Cargo embeds these assets into the executable. Rebuild after editing them.
+  There is no frontend build step.
 - `crates/core/`: bot/agent traits, session stores, shared events, and the generic session/approval bridge.
-- `crates/codexbridge/`: Codex transports, event normalization, and the `CodeAgent` implementation.
+- `crates/codexbridge/`: Codex transports, session history, event normalization, and the `CodeAgent` implementation.
 - `crates/tgbot/`: Telegram transport, message classification/rendering, and the `Bot` implementation.
 - `tests/`: process-level Codebridge CLI tests.
 
@@ -230,6 +526,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
 
+For the sharing tests, run `cargo test -p codebridge --test share --test interactive`
+and `cargo test -p codexbridge --test history --test interactive`. The Unix integration tests use
+Python 3 fixtures and synthetic messages. They exercise both loopback and
+all-interface listeners. If your environment proxies HTTP, include `127.0.0.1,localhost`
+in `NO_PROXY` so the existing Telegram tests reach their local test servers.
+
 The workspace uses Rust's built-in test framework, Rustfmt (`rustfmt.toml`), and
 Clippy. Install the development tools with `rustup component add rustfmt clippy`.
 To format just the Codebridge implementation, run:
@@ -238,8 +540,10 @@ To format just the Codebridge implementation, run:
 rustfmt --edition 2024 src/main.rs src/bridge.rs
 ```
 
-Keep `Cargo.lock` under version control for reproducible executable builds. Never
-commit bot tokens or private Codex configuration.
+Keep `Cargo.lock` under version control for reproducible executable builds. It
+selects `psm` 0.1.28 because the archive writer used by later releases needs
+language features unavailable on Rust 1.85. Never commit bot tokens or private
+Codex configuration.
 
 The workspace patches `proc-macro-error2` 2.0.1 with a vendored copy containing the
 `proc_macro` visibility fix proposed in [upstream PR #14](https://github.com/GnomedDev/proc-macro-error-2/pull/14).
